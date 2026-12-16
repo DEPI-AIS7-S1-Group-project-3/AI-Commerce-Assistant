@@ -1,0 +1,57 @@
+name: quality-alerts
+
+# Every morning: the daily trend of the last 7 days of Langfuse traces, and an alert when a model
+# provider fails repeatedly (scripts/quality_alerts.py). Exit 0: all is well. Exit 1: an alert,
+# which opens a GitHub issue (or comments on the open one) so the whole team sees it. Exit 2: the
+# Langfuse secrets are missing, and the job fails.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"   # every day at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    env:
+      # The script imports the settings, which need a database URL. Nothing connects to it.
+      DATABASE_URL: postgresql+psycopg://unused:unused@localhost:5432/unused
+      LANGFUSE_HOST: https://us.cloud.langfuse.com
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Trend and alerts for the last 7 days
+        id: alerts
+        run: |
+          set +e
+          uv run python -m scripts.quality_alerts \
+            --since "$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)" | tee report.md
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" -eq 1 ]; then exit 0; fi
+          exit "$code"
+      - name: Open or update the alert issue
+        if: steps.alerts.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Quality alert: a model provider is failing"
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          { echo "Run: $run_url"; echo; cat report.md; } > body.md
+          number=$(gh issue list --state open --search "\"$title\" in:title" \
+            --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi
