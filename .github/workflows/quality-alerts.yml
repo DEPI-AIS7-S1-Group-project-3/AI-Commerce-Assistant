@@ -3,7 +3,7 @@ name: quality-alerts
 # Every morning: the daily trend of the last 7 days of Langfuse traces, and an alert when a model
 # provider fails repeatedly (scripts/quality_alerts.py). Exit 0: all is well. Exit 1: an alert,
 # which opens a GitHub issue (or comments on the open one) so the whole team sees it. Exit 2: the
-# Langfuse secrets are missing, and the job fails.
+# check can't run (the secrets are missing or Langfuse refuses them), and the job fails.
 
 on:
   schedule:
@@ -38,7 +38,8 @@ jobs:
           code=${PIPESTATUS[0]}
           echo "code=$code" >> "$GITHUB_OUTPUT"
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-          if [ "$code" -eq 1 ]; then exit 0; fi
+          # Exit 1 is an alert only with ALERT lines: a crash also exits 1, and must fail the run.
+          if [ "$code" -eq 1 ] && grep -q '^ALERT' report.md; then exit 0; fi
           exit "$code"
       - name: Open or update the alert issue
         if: steps.alerts.outputs.code == '1'
