@@ -5,8 +5,9 @@
 
 Prints a day-by-day table (turns, failed model calls per provider, turn latency) and alerts when
 a provider fails repeatedly. Exit status 1 when there is an alert, so a scheduled run can fail
-loudly. A failed model call is one the app logged as WARNING: the provider answered with an
-error (rate limit, outage) and the app moved on.
+loudly. Exit status 2 when the check can't run: the keys are missing, or Langfuse can't be read
+(wrong keys, an outage). A failed model call is one the app logged as WARNING: the provider
+answered with an error (rate limit, outage) and the app moved on.
 
 An alert fires when, for one provider:
 - CONSECUTIVE_LIMIT calls in a row failed, or
@@ -17,6 +18,8 @@ import argparse
 import sys
 from collections import defaultdict
 from typing import Any
+
+import httpx
 
 from ai_commerce_marketplace.core.config import settings
 from scripts.evaluation_report import TURN, observations, percentile
@@ -108,12 +111,21 @@ def main(argv: list[str] | None = None) -> int:
         print("Langfuse keys are not set: nothing to check.")
         return 2
 
-    rows = observations(
-        settings.langfuse_host,
-        settings.langfuse_public_key,
-        settings.langfuse_secret_key,
-        args.since,
-    )
+    try:
+        rows = observations(
+            settings.langfuse_host,
+            settings.langfuse_public_key,
+            settings.langfuse_secret_key,
+            args.since,
+        )
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        hint = " (check the keys and LANGFUSE_HOST)" if status in (401, 403) else ""
+        print(f"Langfuse refused the request: HTTP {status}{hint}. Nothing was checked.")
+        return 2
+    except httpx.HTTPError as exc:
+        print(f"Langfuse could not be reached: {exc}. Nothing was checked.")
+        return 2
     print(render(daily(rows)))
     found = alerts(rows)
     print()

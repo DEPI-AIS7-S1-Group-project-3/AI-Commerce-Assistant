@@ -1,5 +1,7 @@
 """The quality trend and the alert rules, on made-up traces (no network)."""
 
+import httpx
+from scripts import quality_alerts
 from scripts.quality_alerts import CONSECUTIVE_LIMIT, MIN_CALLS, alerts, daily, render
 
 
@@ -78,3 +80,28 @@ def test_the_trend_table_shows_each_day():
     rows = [turn("2026-12-04T09:00:00Z", latency=4.0), call("gemini", "2026-12-04T09:00:01Z")]
     text = render(daily(rows))
     assert "| 2026-12-04 | 1 | 4.00 s | gemini | 1 | 0 |" in text
+
+
+def _refuse(*_args, **_kwargs):
+    request = httpx.Request("GET", "https://us.cloud.langfuse.com/api/public/v2/observations")
+    response = httpx.Response(401, request=request)
+    raise httpx.HTTPStatusError("401 Unauthorized", request=request, response=response)
+
+
+def test_rejected_keys_exit_2_not_1(monkeypatch, capsys):
+    # Exit 1 means an alert. A Langfuse error must not look like one.
+    monkeypatch.setattr(quality_alerts.settings, "langfuse_public_key", "pk-lf-test")
+    monkeypatch.setattr(quality_alerts.settings, "langfuse_secret_key", "sk-lf-test")
+    monkeypatch.setattr(quality_alerts, "observations", _refuse)
+    assert quality_alerts.main([]) == 2
+    assert "HTTP 401" in capsys.readouterr().out
+
+
+def test_an_unreachable_langfuse_exits_2(monkeypatch):
+    def down(*_args, **_kwargs):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(quality_alerts.settings, "langfuse_public_key", "pk-lf-test")
+    monkeypatch.setattr(quality_alerts.settings, "langfuse_secret_key", "sk-lf-test")
+    monkeypatch.setattr(quality_alerts, "observations", down)
+    assert quality_alerts.main([]) == 2
